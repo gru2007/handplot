@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# сборка релиза (scripts/bundle.sh)
+/dist/
+
+# macOS
+.DS_Store
+
+# редакторы
+.idea/
+.vscode/
+*.swp
+
+# то, что программа создаёт сама: G-code, SVG, текст страниц, Word
+# (PNG-страницы примеров оставлены: на них ссылается README)
+*.nc
+/examples/lecture1/*.svg
+/examples/lecture1/*.txt
+/examples/ai/out/*.svg
+/examples/ai/out/*.txt
+/examples/*.docx
+
+# личные настройки, если их скопировали сюда
+settings.json
+settings.json.bak*
+.env
+# старый образец почерка, вместо него examples/hand/sample.png
+/examples/obrazec-pocherka.png

@@ -1,0 +1,12 @@
+[package]
+name = "handplot"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = "0.38.1"
+
+handplot-core = { path = "../core" }
+libc = "0.2.192"
+rfd = "0.18.0"
+

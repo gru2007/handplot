@@ -90,7 +90,7 @@ pub struct Composer<'a> {
 /// turned a hair — the hand moves along the line in jumps.
 fn word_wobble(s: &Shaped, mess: f64, rng: &mut Rng) -> Shaped {
     let k = 1.0 + 0.06 * mess * rng.gauss();
-    let hop = 0.12 * mess * rng.gauss();
+    let hop = 0.1 * mess * rng.gauss().clamp(-1.8, 1.8);
     // some words run uphill, some downhill
     let rot = 0.022 * mess * rng.gauss();
     let t = Affine::translate(0.0, hop).compose(Affine::rotate(rot)).compose(Affine::scale(k, k));
@@ -130,12 +130,12 @@ fn shape_item(comp: &Composer, it: &Inline, rng: &mut Rng, scale: f64) -> Shaped
         Inline::Word(w) => {
             let w = w.trim_start_matches(crate::doc::GLUE);
             let mut s = shape_word(comp.font, w, st, rng, true, scale);
-            slant(&mut s, comp.font.slant_deg + st.slant_add_deg + 2.0 * st.mess * rng.gauss());
+            slant(&mut s, comp.font.slant_deg + st.slant_add_deg + 1.2 * st.mess * rng.gauss());
             s
         }
         Inline::Underlined(w) => {
             let mut s = shape_word(comp.font, w, st, rng, true, scale);
-            slant(&mut s, comp.font.slant_deg + st.slant_add_deg + 2.0 * st.mess * rng.gauss());
+            slant(&mut s, comp.font.slant_deg + st.slant_add_deg + 1.2 * st.mess * rng.gauss());
             let y = -0.42 + 0.04 * rng.gauss();
             s.strokes.push(vec![p(-0.1, y), p(s.width * 0.5, y + 0.03 * rng.gauss()), p(s.width + 0.15, y + 0.04 * rng.gauss())]);
             s
@@ -180,6 +180,8 @@ struct Flow<'c, 'a> {
     first_line_on_page: bool,
     /// x where the current line's climb is measured from
     tilt_x0: f64,
+    /// how far the left edge of the text has moved by the bottom of this page, mm
+    margin_drift: f64,
 }
 
 impl<'c, 'a> Flow<'c, 'a> {
@@ -209,7 +211,12 @@ impl<'c, 'a> Flow<'c, 'a> {
     fn bottom(&self) -> f64 {
         self.spec().height_mm - self.spec().margin_bottom
     }
+    /// Nobody keeps a ruler-straight margin: it creeps in down the page.
+    fn new_margin(&mut self) {
+        self.margin_drift = self.comp.style.mess * (2.0 + 2.5 * self.rng.gauss()).clamp(-1.0, 7.0);
+    }
     fn new_page(&mut self) {
+        self.new_margin();
         let (sheet, side) = self.spec().side_of(self.page_no());
         let strokes = std::mem::take(&mut self.cur);
         self.pages.push(Page { number: self.pages.len() + 1, sheet: sheet + 1, side, strokes });
@@ -288,6 +295,7 @@ impl<'c, 'a> Flow<'c, 'a> {
                 let u = self.rng.f();
                 (u * u * st.wander_mm).max(0.0) + 0.4 * st.mess * self.rng.gauss()
             };
+            let jitter = jitter + if body { self.margin_drift * (self.y / self.spec().height_mm).clamp(0.0, 1.0) } else { 0.0 };
             let avail = x1 - (x0 + indent + jitter);
             let mut w = 0.0;
             let mut j = i;
@@ -346,11 +354,47 @@ impl<'c, 'a> Flow<'c, 'a> {
                     gaps[k - i] += extra * ws[n] / tot;
                 }
             }
-            let mut x = start;
-            for k in i..j {
-                x += gaps[k - i];
-                let s = word_wobble(&shaped[k], st.mess, &mut self.rng);
-                self.put(&s, x, b, &n, tilt);
+            let mut words: Vec<Shaped> = (i..j).map(|k| word_wobble(&shaped[k], st.mess, &mut self.rng)).collect();
+            // what the pen really reaches, tails included
+            let reach = |s: &Shaped| s.strokes.iter().flatten().map(|q| q.x).fold(s.width, f64::max) * xh;
+            // the rightmost point of the line: not always the last word's
+            let far = |words: &[Shaped], gaps: &[f64]| {
+                let (mut x, mut m) = (start, start);
+                for (s, g) in words.iter().zip(gaps) {
+                    x += g;
+                    m = f64::max(m, x + reach(s));
+                    x += s.width * xh;
+                }
+                m
+            };
+            let mut over = far(&words, &gaps) - x1;
+            if over > 0.0 {
+                // no room at the margin: a hand first closes up the gaps,
+                // then pinches the last word
+                let spare: f64 = gaps.iter().map(|g| g * 0.5).sum();
+                let take = over.min(spare);
+                if spare > 0.0 {
+                    for g in gaps.iter_mut() {
+                        *g -= *g * 0.5 * take / spare;
+                    }
+                }
+                over -= take;
+                if over > 0.0 {
+                    if let Some(s) = words.last_mut() {
+                        let k = (1.0 - over / reach(s)).max(0.4);
+                        let t = Affine::scale(k, 1.0);
+                        for q in &mut s.strokes {
+                            *q = t.apply_stroke(q);
+                        }
+                        s.width *= k;
+                    }
+                }
+            }
+            // whatever is still left over moves the line a touch to the left
+            let mut x = start - (far(&words, &gaps) - x1).clamp(0.0, 3.0);
+            for (s, gap) in words.iter().zip(&gaps) {
+                x += gap;
+                self.put(s, x, b, &n, tilt);
                 x += s.width * xh;
             }
             i = j;
@@ -521,7 +565,8 @@ impl<'c, 'a> Flow<'c, 'a> {
 
 /// Lay out the whole document. The same seed gives the same pages.
 pub fn layout(doc: &Document, comp: &Composer, seed: u64) -> Vec<Page> {
-    let mut f = Flow { comp, rng: Rng::new(seed), pages: Vec::new(), cur: Vec::new(), y: 0.0, first_line_on_page: true, tilt_x0: 0.0 };
+    let mut f = Flow { comp, rng: Rng::new(seed), pages: Vec::new(), cur: Vec::new(), y: 0.0, first_line_on_page: true, tilt_x0: 0.0, margin_drift: 0.0 };
+    f.new_margin();
     f.y = f.top_baseline();
     for b in &doc.blocks {
         f.block(b);
@@ -530,4 +575,52 @@ pub fn layout(doc: &Document, comp: &Composer, seed: u64) -> Vec<Page> {
         f.new_page();
     }
     f.pages
+}
+
+#[cfg(test)]
+mod margin_tests {
+    use super::*;
+
+    #[test]
+    fn text_stays_on_the_page() {
+        let font = crate::font::builtin();
+        let text = "Коэффициент формы представляет отношение действующего значения периодически изменяющейся функции к её среднему за полупериода, разрабатывает и применяет приборы. ".repeat(12);
+        let doc = crate::doc::parse(&text);
+        for (w, h) in [(148.0, 210.0), (122.5, 194.0)] {
+            let page = PageSpec { width_mm: w, height_mm: h, ..Default::default() };
+            let comp = Composer { font: &font, style: HandStyle::default(), page };
+            for seed in 0..12 {
+                for pg in layout(&doc, &comp, seed) {
+                    let (_, x1) = comp.page.text_x(pg.side);
+                    for q in pg.strokes.iter().flatten() {
+                        assert!(q.x > 0.0 && q.x < x1 + 0.8 && q.y > 0.0 && q.y < h, "seed {seed} page {w}: {q:?}, right margin {x1}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod variety_tests {
+    use crate::{rng::Rng, text::{shape_word, HandStyle}};
+
+    /// Every letter the hand uses most has several forms, and formulas stay careful.
+    #[test]
+    fn letters_have_variants() {
+        let font = crate::font::builtin();
+        for c in "авгдеёжзийклмнопрстуфхцчшщыьэюя".chars() {
+            let v = font.get(c).unwrap();
+            assert!(v.len() >= 2, "{c}: {}", v.len());
+            assert!(!v[0].fast, "{c}: the first form must be a careful one");
+        }
+        for c in "mnuФК".chars() {
+            assert!(font.get(c).unwrap().iter().all(|g| !g.fast), "{c}");
+        }
+        let st = HandStyle::default();
+        let mut r = Rng::new(1);
+        let a = shape_word(&font, "мама", &st, &mut r, true, 1.0);
+        let b = shape_word(&font, "мама", &st, &mut r, true, 1.0);
+        assert!((a.width - b.width).abs() > 1e-6);
+    }
 }

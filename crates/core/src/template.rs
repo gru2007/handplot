@@ -460,7 +460,7 @@ pub fn import_pages(paths: &[std::path::PathBuf], samples: usize, name: &str) ->
         let lower_cyr = ('а'..='я').contains(&ch) || ch == 'ё';
         let small = |s: &Stroke| crate::geom::stroke_len(s) < 0.35;
         let strokes = ss.into_iter().map(|s| StrokeDef { extra: small(&s), segs: vec![s] }).collect();
-        let g = GlyphDef { adv: maxx - minx + 0.12, strokes, join_in: lower_cyr, join_out: lower_cyr && !"бэюцщ".contains(ch) };
+        let g = GlyphDef { adv: maxx - minx + 0.12, strokes, join_in: lower_cyr, join_out: lower_cyr && !"бэюцщ".contains(ch), fast: false };
         glyphs.entry(ch.to_string()).or_default().push(g);
         rep.samples += 1;
     }

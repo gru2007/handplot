@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "handplot"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "handplot-core",
@@ -1401,7 +1401,7 @@ dependencies = [
 
 [[package]]
 name = "handplot-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "libc",
